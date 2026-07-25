@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   GoneException,
   Inject,
   Injectable,
@@ -235,7 +236,7 @@ export class BookingsService implements OnModuleInit {
       throw error;
     }
   }
-  async getABooking(id: string) {
+  async getABooking(userId: string, id: string) {
     const isBookingExists = await Bookings.findOne({
       where: { id: id },
       include: [
@@ -247,6 +248,9 @@ export class BookingsService implements OnModuleInit {
     });
     if (!isBookingExists) {
       throw new NotFoundException('Booking not found.');
+    }
+    if (isBookingExists.dataValues.user_id !== userId) {
+      throw new ForbiddenException('You are not allowed to view this booking.');
     }
     return isBookingExists;
   }
@@ -268,15 +272,23 @@ export class BookingsService implements OnModuleInit {
     });
     return bookings;
   }
-  async cancelBooking(id: string) {
+  async cancelBooking(userId: string, id: string) {
     const isBookingExists = await Bookings.findOne({ where: { id: id } });
     if (!isBookingExists) {
       throw new NotFoundException('Booking not found');
     }
-    if (isBookingExists.dataValues.status === 'cancelled') {
-      throw new ConflictException('Booking is already cancelled.');
+    if (isBookingExists.dataValues.user_id !== userId) {
+      throw new ForbiddenException(
+        'You are not allowed to cancel this booking.',
+      );
     }
-    await Bookings.update({ status: 'cancelled' }, { where: { id: id } });
+    if (isBookingExists.dataValues.status === 'cancelled' || isBookingExists.dataValues.status === 'completed'  ) {
+      throw new ConflictException('Booking is already cancelled/completed.');
+    }
+    await Bookings.update(
+      { status: 'cancelled' },
+      { where: { id: id, user_id: userId } },
+    );
 
     return {
       success: true,

@@ -7,6 +7,9 @@ import { Bookings } from 'src/bookings/models/bookings.model';
 import { Images } from 'src/images/models/image.model';
 import Redis from 'ioredis';
 
+const LOCATION_RANGE_KM = 50;
+const LOCATION_RANGE_CACHE_TTL_SECONDS = 60 * 10;
+
 function findDistanceQuery(long: number, lat: number) {
   return ` (
             6371 * acos(
@@ -26,17 +29,39 @@ export class LocationService {
     return await Location.findAll();
   }
   async findLocationInTheRange(long: number, lat: number) {
-    const range = 50;
+    const cacheKey = this.getLocationRangeCacheKey(lat, long);
+    const cachedLocations = await this.redis.get(cacheKey);
+
+    if (cachedLocations) {
+      return JSON.parse(cachedLocations);
+    }
+
     const distanceQuery = findDistanceQuery(long, lat);
     const locationsDataInRange = await Location.findAll({
       attributes: {
         include: [[literal(distanceQuery), 'distance']],
       },
-      where: literal(`${distanceQuery} <= ${range}`),
+      where: literal(`${distanceQuery} <= ${LOCATION_RANGE_KM}`),
       order: literal('distance ASC'),
     });
-    return locationsDataInRange;
+    const plainLocationsDataInRange = locationsDataInRange.map((location) =>
+      location.get({ plain: true }),
+    );
+
+    await this.redis.set(
+      cacheKey,
+      JSON.stringify(plainLocationsDataInRange),
+      'EX',
+      LOCATION_RANGE_CACHE_TTL_SECONDS,
+    );
+
+    return plainLocationsDataInRange;
   }
+
+  private getLocationRangeCacheKey(lat: number, long: number) {
+    return `locations:range:${lat}:${long}`;
+  }
+
   async findVehiclesAtALocation(
     locationId: string,
     startDate: string,

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import * as nodemailer from 'nodemailer';
 import { config } from '../../config';
 import { Bookings } from '../bookings/models/bookings.model';
@@ -6,6 +6,8 @@ import { User } from '../user/models/user.model';
 import { Vehicle } from '../vehicle/models/vehicle.model';
 import { Location } from '../location/models/location.model';
 import { ProcessedEvent } from '../processed-events/models/processed-event.model';
+import { ClientKafka } from '@nestjs/microservices';
+import { lastValueFrom } from 'rxjs';
 
 interface KafkaMeta {
   topic: string;
@@ -15,6 +17,7 @@ interface KafkaMeta {
 
 @Injectable()
 export class EmailService {
+  constructor(@Inject('CLIENT_KAFKA') private readonly kafka: ClientKafka) {}
   private transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
@@ -136,13 +139,25 @@ export class EmailService {
           </p>
         </div>
       `;
-
-      await this.transporter.sendMail({
-        from: `"Rental Cars" <${config.gmail.user}>`,
-        to: toEmail,
-        subject: `Booking Confirmed — ${vehicle.brand} ${vehicle.name}`,
-        html,
-      });
+      for (let i = 0; i < 3; i++) {
+        try {
+          await this.transporter.sendMail({
+            from: `"Rental Cars" <${config.gmail.user}>`,
+            to: toEmail,
+            subject: `Booking Confirmed — ${vehicle.brand} ${vehicle.name}`,
+            html,
+          });
+          break;
+        } catch (error) {
+          console.log('Retry attemp', i + 1, error.message);
+          if (i === 2) {
+            await lastValueFrom(
+              this.kafka.emit('dead-letter-queue', { error: error.message }),
+            );
+            throw new Error('Reached maximum retries.');
+          }
+        }
+      }
 
       await eventRecord.update({ status: 'success' });
     } catch (err) {

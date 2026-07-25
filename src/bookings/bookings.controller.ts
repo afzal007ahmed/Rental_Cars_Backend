@@ -9,11 +9,13 @@ import {
   Patch,
   Post,
   Request,
+  UseGuards,
 } from '@nestjs/common';
 import { BookingDto } from './dto/booking-dto';
 import { BookingsService } from './bookings.service';
 import { BookingUpdateDto } from './dto/booking-update-dto';
 import { isValidDate } from 'src/utils/dateValidator';
+import { BookingGuard } from 'src/guards/booking.guard';
 
 @Controller('bookings')
 export class BookingsController {
@@ -44,7 +46,7 @@ export class BookingsController {
       body.drop_location_id,
     );
   }
-
+  @UseGuards(BookingGuard)
   @Get('/all')
   async getBookingsOfAUser(@Request() req: any) {
     if (req.user.guest) {
@@ -52,17 +54,20 @@ export class BookingsController {
     }
     return this.bookingService.getAllBookingsOfAUser(req.user.id);
   }
+  @UseGuards(BookingGuard)
   @Get('/:id')
-  async getBookingById(@Param('id') id: string) {
+  async getBookingById(@Request() req: any, @Param('id') id: string) {
     if (!id) {
       throw new BadRequestException('Please send a valid booking id.');
     }
-    return await this.bookingService.getABooking(id);
+    return await this.bookingService.getABooking(req.user.id, id);
   }
+  @UseGuards(BookingGuard)
   @Delete('/:id')
-  async cancelBooking(@Param('id') id: string) {
-    return await this.bookingService.cancelBooking(id);
+  async cancelBooking(@Request() req: any, @Param('id') id: string) {
+    return await this.bookingService.cancelBooking(req.user.id, id);
   }
+  @UseGuards(BookingGuard)
   @Patch('/:id')
   async updateBookingById(
     @Request() req: any,
