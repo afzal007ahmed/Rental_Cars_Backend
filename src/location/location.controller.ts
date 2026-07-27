@@ -4,6 +4,7 @@ import {
   Get,
   Param,
   ParseFloatPipe,
+  ParseUUIDPipe,
   Query,
 } from '@nestjs/common';
 import { LocationService } from './location.service';
@@ -25,7 +26,7 @@ export class LocationController {
   }
   @Get('/:id')
   async getVehiclesByLocationId(
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Query('start_date') start_date: string,
     @Query('to_date') to_date: string,
     @Query('start_time') start_time: string,

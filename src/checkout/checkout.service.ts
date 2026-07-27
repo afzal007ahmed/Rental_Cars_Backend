@@ -12,6 +12,7 @@ import { Bookings } from 'src/bookings/models/bookings.model';
 import { Images } from 'src/images/models/image.model';
 import { Location } from 'src/location/models/location.model';
 import { Vehicle } from 'src/vehicle/models/vehicle.model';
+import { getBillableRentalDays } from 'src/utils/pricing';
 
 interface UserDataInterface {
   guest: boolean;
@@ -47,8 +48,12 @@ export class CheckoutService {
       throw new BadRequestException('Location not found');
     }
 
-    const days =
-      (endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24);
+    const days = getBillableRentalDays(
+      startDateStr,
+      startTime,
+      toDateStr,
+      endTime,
+    );
 
     const checkoutData = await Availability.findOne({
       where: { vehicle_id: vehicleId, location_id: locationId },

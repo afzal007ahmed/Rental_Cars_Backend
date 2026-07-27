@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Query,
   Request,
 } from '@nestjs/common';
@@ -16,8 +17,8 @@ export class CheckoutController {
 
   @Get('/:locationId/:vehicleId')
   async checkoutDetails(
-    @Param('locationId') locationId: string,
-    @Param('vehicleId') vehicleId: string,
+    @Param('locationId', ParseUUIDPipe) locationId: string,
+    @Param('vehicleId', ParseUUIDPipe) vehicleId: string,
     @Query() query: CheckoutDto,
     @Request() req: any,
   ) {

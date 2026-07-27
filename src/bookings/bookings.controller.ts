@@ -6,6 +6,7 @@ import {
   Get,
   NotAcceptableException,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Request,
@@ -30,6 +31,9 @@ export class BookingsController {
     }
     if (startDateTime >= endDateTime) {
       throw new BadRequestException("It's not a valid range.");
+    }
+    if (startDateTime < new Date()) {
+      throw new BadRequestException('startDate must be in the future.');
     }
 
     return await this.bookingService.bookAVehicle(
@@ -56,7 +60,10 @@ export class BookingsController {
   }
   @UseGuards(BookingGuard)
   @Get('/:id')
-  async getBookingById(@Request() req: any, @Param('id') id: string) {
+  async getBookingById(
+    @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     if (!id) {
       throw new BadRequestException('Please send a valid booking id.');
     }
@@ -64,14 +71,17 @@ export class BookingsController {
   }
   @UseGuards(BookingGuard)
   @Delete('/:id')
-  async cancelBooking(@Request() req: any, @Param('id') id: string) {
+  async cancelBooking(
+    @Request() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return await this.bookingService.cancelBooking(req.user.id, id);
   }
   @UseGuards(BookingGuard)
   @Patch('/:id')
   async updateBookingById(
     @Request() req: any,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() data: BookingUpdateDto,
   ) {
     const start_date: string = data.start_date;

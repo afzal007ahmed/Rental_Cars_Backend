@@ -19,6 +19,7 @@ import { Bookings } from './models/bookings.model';
 import { User } from 'src/user/models/user.model';
 import Redis from 'ioredis';
 import { ClientKafka } from '@nestjs/microservices';
+import { getBillableRentalDays } from 'src/utils/pricing';
 interface UserDataInterface {
   guest: boolean;
   id: string;
@@ -195,9 +196,7 @@ export class BookingsService implements OnModuleInit {
         );
       }
 
-      const days =
-        (new Date(toDate).getTime() - new Date(startDate).getTime()) /
-        (1000 * 60 * 60 * 24);
+      const days = getBillableRentalDays(startDate, startTime, toDate, endTime);
 
       const totalPrice = days * isVehicleExists.dataValues.price;
 
@@ -282,7 +281,10 @@ export class BookingsService implements OnModuleInit {
         'You are not allowed to cancel this booking.',
       );
     }
-    if (isBookingExists.dataValues.status === 'cancelled' || isBookingExists.dataValues.status === 'completed'  ) {
+    if (
+      isBookingExists.dataValues.status === 'cancelled' ||
+      isBookingExists.dataValues.status === 'completed'
+    ) {
       throw new ConflictException('Booking is already cancelled/completed.');
     }
     await Bookings.update(
@@ -367,10 +369,12 @@ export class BookingsService implements OnModuleInit {
       );
     }
 
-    const days =
-      (new Date(effectiveEndDate).getTime() -
-        new Date(effectiveStartDate).getTime()) /
-      (1000 * 60 * 60 * 24);
+    const days = getBillableRentalDays(
+      effectiveStartDate,
+      effectiveStartTime,
+      effectiveEndDate,
+      effectiveEndTime,
+    );
     const totalPrice = days * booking.vehicle_price;
 
     await Bookings.update(
