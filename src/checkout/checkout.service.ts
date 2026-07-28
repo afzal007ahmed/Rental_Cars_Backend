@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   ConflictException,
-  GoneException,
   Inject,
   Injectable,
 } from '@nestjs/common';
@@ -27,13 +26,11 @@ export class CheckoutService {
   async checkoutDetails(
     locationId: string,
     vehicleId: string,
-    startDate: Date,
-    endDate: Date,
+
     startDateStr: string,
     toDateStr: string,
     startTime: string,
     endTime: string,
-    lock_key?: string,
     user?: UserDataInterface,
   ) {
     const isVehicleExists = await Vehicle.findOne({ where: { id: vehicleId } });
@@ -67,52 +64,6 @@ export class CheckoutService {
 
     const costOfVehicle = checkoutData.dataValues.vehicle.dataValues.price;
 
-    if (lock_key) {
-      const rawHold = await this.redis.get(lock_key);
-      if (!rawHold) {
-        throw new GoneException(
-          'Checkout session expired. Please go back and try again.',
-        );
-      }
-      let hold: {
-        locationId: string;
-        vehicleId: string;
-        startDateTime: string;
-        endDateTime: string;
-        holderId: string;
-      };
-      try {
-        hold = JSON.parse(rawHold) as typeof hold;
-      } catch {
-        throw new GoneException(
-          'Checkout session is invalid. Please try again.',
-        );
-      }
-      const holderId = user?.guest ? user.sessionId : user?.id;
-      if (
-        !holderId ||
-        hold.holderId !== holderId ||
-        hold.locationId !== locationId ||
-        hold.vehicleId !== vehicleId ||
-        hold.startDateTime !== `${startDateStr}T${startTime}` ||
-        hold.endDateTime !== `${toDateStr}T${endTime}`
-      ) {
-        throw new GoneException(
-          'Checkout session does not match this request.',
-        );
-      }
-      const ttl = await this.redis.ttl(lock_key);
-      return {
-        data: {
-          ...checkoutData.dataValues,
-          pickup: isLocationExists.dataValues,
-        },
-        lock_key: lock_key,
-        lock_expires_at: new Date(Date.now() + ttl * 1000).toISOString(),
-        total_amount: days * costOfVehicle,
-      };
-    }
-
     const totalUnits = checkoutData.dataValues.units;
 
     // count overlapping bookings
@@ -132,34 +83,39 @@ export class CheckoutService {
       },
     });
 
-    // count overlapping Redis locks
-    const lockPattern = `${locationId}:${vehicleId}:*`;
-    const allLockKeys: string[] = [];
-    let cursor = '0';
-    do {
-      const [nextCursor, keys] = await this.redis.scan(
-        cursor,
-        'MATCH',
-        lockPattern,
-        'COUNT',
-        100,
-      );
-      cursor = nextCursor;
-      allLockKeys.push(...keys);
-    } while (cursor !== '0');
-
     const requestedStart = new Date(`${startDateStr}T${startTime}`);
     const requestedEnd = new Date(`${toDateStr}T${endTime}`);
-    let redisLockCount = 0;
+    const holderId = user?.guest ? user.sessionId : user?.id;
+    const groupKey = `${locationId}:${vehicleId}`;
 
-    for (const k of allLockKeys) {
-      const raw = await this.redis.get(k);
-      if (!raw) continue;
-      const { startDateTime, endDateTime } = JSON.parse(raw);
-      const lockedStart = new Date(startDateTime);
-      const lockedEnd = new Date(endDateTime);
-      if (lockedStart <= requestedEnd && lockedEnd >= requestedStart) {
-        redisLockCount++;
+    // count overlapping Redis locks
+    let redisLockCount = 0;
+    const redisGroupLock = await this.redis.smembers(groupKey);
+    if (redisGroupLock) {
+      const arr = redisGroupLock;
+      for (let i = 0; i < arr.length; i++) {
+        const item = JSON.parse(arr[i]);
+        const existingKey = `${locationId}:${vehicleId}:${item.userId}`;
+        const existingValue = await this.redis.get(existingKey);
+        if (existingValue) {
+          if (existingValue !== arr[i]) {
+            await this.redis.srem(groupKey, arr[i]);
+            continue;
+          }
+          // Skip if this is the current user's own lock
+          if (item.userId === holderId) {
+            continue;
+          }
+          const lockedStart = new Date(
+            item.startDateTime || item.starttimedate,
+          );
+          const lockedEnd = new Date(item.endDateTime || item.endtimedate);
+          if (lockedStart <= requestedEnd && lockedEnd >= requestedStart) {
+            redisLockCount++;
+          }
+        } else {
+          await this.redis.srem(groupKey, arr[i]);
+        }
       }
     }
 
@@ -169,15 +125,25 @@ export class CheckoutService {
     }
 
     //set new lock with 5 min TTL
-    const newKey = `${locationId}:${vehicleId}:${Date.now()}`;
+    const newKey = `${locationId}:${vehicleId}:${holderId}`;
+    const existingValueForUser = await this.redis.get(newKey);
+    if (existingValueForUser) {
+      await this.redis.srem(groupKey, existingValueForUser);
+    }
     const value = JSON.stringify({
+      userId: holderId,
+      vechildeId: vehicleId,
       locationId,
+      starttimedate: `${startDateStr}T${startTime}`,
+      endtimedate: `${toDateStr}T${endTime}`,
+      // Keep existing fields for backward compatibility
+      holderId,
       vehicleId,
       startDateTime: `${startDateStr}T${startTime}`,
       endDateTime: `${toDateStr}T${endTime}`,
-      holderId: user?.guest ? user.sessionId : user?.id,
     });
     await this.redis.set(newKey, value, 'EX', 300);
+    await this.redis.sadd(groupKey, value);
 
     return {
       data: {
@@ -188,5 +154,23 @@ export class CheckoutService {
       lock_expires_at: new Date(Date.now() + 300 * 1000).toISOString(),
       total_amount: days * costOfVehicle,
     };
+  }
+
+  async releaseLock(lockKey: string) {
+    if (!lockKey) {
+      return { success: true };
+    }
+    const rawHold = await this.redis.get(lockKey);
+    await this.redis.del(lockKey);
+    if (rawHold) {
+      try {
+        const hold = JSON.parse(rawHold);
+        const groupKey = `${hold.locationId}:${hold.vehicleId}`;
+        await this.redis.srem(groupKey, rawHold);
+      } catch (error) {
+        console.error(error);
+      }
+    }
+    return { success: true };
   }
 }

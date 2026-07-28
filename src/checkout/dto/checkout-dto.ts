@@ -1,4 +1,4 @@
-import { IsDateString, IsOptional, IsString, Matches } from 'class-validator';
+import { IsDateString, IsString, Matches } from 'class-validator';
 import { IsValidCalendarDate } from 'src/utils/dateValidator';
 
 const TIME_REGEX = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -22,8 +22,4 @@ export class CheckoutDto {
   @IsString()
   @Matches(TIME_REGEX, TIME_MSG)
   end_time: string;
-
-  @IsOptional()
-  @IsString()
-  lock_key: string;
 }

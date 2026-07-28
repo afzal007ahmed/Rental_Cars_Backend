@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -15,6 +16,11 @@ import { isValidDate } from 'src/utils/dateValidator';
 export class CheckoutController {
   constructor(private readonly checkoutService: CheckoutService) {}
 
+  @Delete('/lock')
+  async releaseLock(@Query('lock_key') lockKey: string) {
+    return this.checkoutService.releaseLock(lockKey);
+  }
+
   @Get('/:locationId/:vehicleId')
   async checkoutDetails(
     @Param('locationId', ParseUUIDPipe) locationId: string,
@@ -22,9 +28,6 @@ export class CheckoutController {
     @Query() query: CheckoutDto,
     @Request() req: any,
   ) {
-    const startDate = new Date(query.start_date);
-    const endDate = new Date(query.to_date);
-
     if (!isValidDate(query.start_date) || !isValidDate(query.to_date)) {
       throw new BadRequestException('Dates are not in the correct format.');
     }
@@ -48,13 +51,10 @@ export class CheckoutController {
     return this.checkoutService.checkoutDetails(
       locationId,
       vehicleId,
-      startDate,
-      endDate,
       query.start_date,
       query.to_date,
       query.start_time,
       query.end_time,
-      query.lock_key,
       req.user,
     );
   }

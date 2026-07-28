@@ -1,8 +1,9 @@
 import { NestFactory } from '@nestjs/core';
-import { MicroserviceOptions, Transport } from '@nestjs/microservices';
 import { AppModule } from './app.module';
 import { config } from './../config/index';
 import { ValidationPipe } from '@nestjs/common';
+import { Consumer } from 'kafkajs';
+import { EmailService } from './email/email.service';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -21,23 +22,32 @@ async function bootstrap() {
     methods: ['*'],
   });
 
-  await app.listen(config.server.port ?? 3000);
-
-  setImmediate(() => {
-    void NestFactory.createMicroservice<MicroserviceOptions>(AppModule, {
-      transport: Transport.KAFKA,
-      options: {
-        client: {
-          clientId: 'notification-service',
-          ...config.kafka.clientOptions,
-        },
-        consumer: { groupId: 'email-group' },
-        subscribe: { fromBeginning: false },
-      },
-    })
-      .then((consumer) => consumer.listen())
-      .catch(() => undefined);
+  const emailHandlers = app.get(EmailService);
+  const consumer = app.get<Consumer>('KAFKA_CONSUMER');
+  await consumer.subscribe({
+    topic: 'booking-completed',
+    fromBeginning: false,
   });
+  await consumer.run({
+    eachMessage: async ({ topic, partition, message }) => {
+      const meta = {
+        topic,
+        partition,
+        offset: message.offset,
+      };
+
+      switch (topic) {
+        case 'booking-completed': {
+          emailHandlers.sendBookingConfirmation(
+            JSON.parse(message.value!.toString()).booking_id,
+            meta,
+          );
+        }
+      }
+    },
+  });
+
+  await app.listen(config.server.port ?? 3000);
 }
 
 void bootstrap();

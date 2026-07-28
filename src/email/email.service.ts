@@ -6,8 +6,7 @@ import { User } from '../user/models/user.model';
 import { Vehicle } from '../vehicle/models/vehicle.model';
 import { Location } from '../location/models/location.model';
 import { ProcessedEvent } from '../processed-events/models/processed-event.model';
-import { ClientKafka } from '@nestjs/microservices';
-import { lastValueFrom } from 'rxjs';
+import { type Producer } from 'kafkajs';
 
 interface KafkaMeta {
   topic: string;
@@ -17,7 +16,9 @@ interface KafkaMeta {
 
 @Injectable()
 export class EmailService {
-  constructor(@Inject('CLIENT_KAFKA') private readonly kafka: ClientKafka) {}
+  constructor(
+    @Inject('KAFKA_PRODUCER') private readonly kafkaProducer: Producer,
+  ) {}
   private transporter = nodemailer.createTransport({
     service: 'gmail',
     auth: {
@@ -149,11 +150,19 @@ export class EmailService {
           });
           break;
         } catch (error) {
-          console.log('Retry attemp', i + 1, error.message);
           if (i === 2) {
-            await lastValueFrom(
-              this.kafka.emit('dead-letter-queue', { error: error.message }),
-            );
+            await this.kafkaProducer.send({
+              topic: 'dead-letter-queue',
+              messages: [
+                {
+                  value: JSON.stringify({
+                    bookingId,
+                    error: error.message,
+                    meta,
+                  }),
+                },
+              ],
+            });
             throw new Error('Reached maximum retries.');
           }
         }

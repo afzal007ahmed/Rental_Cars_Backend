@@ -118,4 +118,10 @@ export class Bookings extends Model {
     as: 'dropLocation',
   })
   drop_location: Location;
+
+  @Column({
+    type: DataType.STRING,
+    allowNull: true,
+  })
+  vehicle_number: string;
 }

@@ -8,18 +8,18 @@ import {
   Logger,
   NotAcceptableException,
   NotFoundException,
-  OnModuleInit,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize } from 'sequelize';
 import { Availability } from 'src/availability/models/availability.model';
 import { Location } from 'src/location/models/location.model';
 import { Vehicle } from 'src/vehicle/models/vehicle.model';
+import { RegisteredVehicle } from 'src/vehicle/models/registered-vehicle.model';
 import { Bookings } from './models/bookings.model';
 import { User } from 'src/user/models/user.model';
 import Redis from 'ioredis';
-import { ClientKafka } from '@nestjs/microservices';
 import { getBillableRentalDays } from 'src/utils/pricing';
+import { type Producer } from 'kafkajs';
 interface UserDataInterface {
   guest: boolean;
   id: string;
@@ -38,22 +38,14 @@ interface BookingUpdateInterface {
 }
 
 @Injectable()
-export class BookingsService implements OnModuleInit {
+export class BookingsService {
   private readonly logger = new Logger(BookingsService.name);
   constructor(
     @InjectConnection() private readonly sequelize: Sequelize,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
-    @Inject('CLIENT_KAFKA') private readonly kafka: ClientKafka,
+    @Inject('KAFKA_PRODUCER') private readonly kafkaProducer: Producer,
   ) {}
 
-  onModuleInit() {
-    void this.kafka.connect().catch((error: unknown) => {
-      this.logger.error(
-        'Kafka producer is unavailable; booking notifications will not be published until it reconnects.',
-        error instanceof Error ? error.stack : undefined,
-      );
-    });
-  }
   async bookAVehicle(
     locationId: string,
     vehicleId: string,
@@ -147,37 +139,41 @@ export class BookingsService implements OnModuleInit {
 
       // Count active Redis holds for the same vehicle and overlapping time slot.
       // Do not count this request's hold: it is being converted into this booking.
-      const lockPattern = `${locationId}:${vehicleId}:*`;
-      const allLockKeys: string[] = [];
-      let cursor = '0';
-      do {
-        const [nextCursor, keys] = await this.redis.scan(
-          cursor,
-          'MATCH',
-          lockPattern,
-          'COUNT',
-          100,
-        );
-        cursor = nextCursor;
-        allLockKeys.push(...keys);
-      } while (cursor !== '0');
+      const groupKey = `${locationId}:${vehicleId}`;
+      const redisGroupLock = await this.redis.smembers(groupKey);
 
       const requestedStart = new Date(`${startDate}T${startTime}`);
       const requestedEnd = new Date(`${toDate}T${endTime}`);
       let redisLockCount = 0;
 
-      for (const key of allLockKeys) {
-        if (key === lock_key) continue;
+      if (redisGroupLock) {
+        const arr = redisGroupLock;
+        for (let i = 0; i < arr.length; i++) {
+          const item = JSON.parse(arr[i]);
+          const existingKey = `${locationId}:${vehicleId}:${item.userId}`;
+          const existingValue = await this.redis.get(existingKey);
 
-        const raw = await this.redis.get(key);
-        if (!raw) continue;
-
-        const { startDateTime, endDateTime } = JSON.parse(raw);
-        const lockedStart = new Date(startDateTime);
-        const lockedEnd = new Date(endDateTime);
-
-        if (lockedStart <= requestedEnd && lockedEnd >= requestedStart) {
-          redisLockCount++;
+          if (existingValue) {
+            // If the set member is stale/overwritten, clean it up and ignore it
+            if (existingValue !== arr[i]) {
+              await this.redis.srem(groupKey, arr[i]);
+              continue;
+            }
+            // Skip current request's lock
+            if (item.userId === holderId) {
+              continue;
+            }
+            const lockedStart = new Date(
+              item.startDateTime || item.starttimedate,
+            );
+            const lockedEnd = new Date(item.endDateTime || item.endtimedate);
+            if (lockedStart <= requestedEnd && lockedEnd >= requestedStart) {
+              redisLockCount++;
+            }
+          } else {
+            // Cleanup expired lock from the set
+            await this.redis.srem(groupKey, arr[i]);
+          }
         }
       }
 
@@ -195,6 +191,41 @@ export class BookingsService implements OnModuleInit {
           'This vehicle is not available for the selected time slot.',
         );
       }
+
+      const occupiedVehicleNumbers = allBookings
+        .map((b) => b.vehicle_number)
+        .filter((n) => !!n);
+
+      const allVehicles = await RegisteredVehicle.findAll({
+        where: {
+          vehicle_id: vehicleId,
+          location_id: locationId,
+          status: 'available',
+        },
+        transaction,
+      });
+
+      if (allVehicles.length === 0) {
+        throw new BadRequestException(
+          'No physical vehicles are registered/available at this location.',
+        );
+      }
+
+      const freeVehicles = allVehicles.filter(
+        (v) => !occupiedVehicleNumbers.includes(v.vehicle_number),
+      );
+
+      if (freeVehicles.length === 0) {
+        throw new ConflictException(
+          'No physical vehicles of this model are free for the selected time slot.',
+        );
+      }
+
+      const selectedVehicle =
+        freeVehicles[Math.floor(Math.random() * freeVehicles.length)];
+      const assignedVehicleNumber =
+        selectedVehicle.vehicle_number ||
+        selectedVehicle.getDataValue('vehicle_number');
 
       const days = getBillableRentalDays(startDate, startTime, toDate, endTime);
 
@@ -217,13 +248,24 @@ export class BookingsService implements OnModuleInit {
           start_time: startTime,
           end_time: endTime,
           vehicle_price: isVehicleExists.dataValues.price,
+          vehicle_number: assignedVehicleNumber,
         },
         { transaction },
       );
       await transaction.commit();
       await this.redis.del(lock_key);
-      this.kafka.emit('booking-completed', {
-        booking_id: booking.dataValues.id,
+      if (rawHold) {
+        await this.redis.srem(groupKey, rawHold);
+      }
+      await this.kafkaProducer.send({
+        topic: 'booking-completed',
+        messages: [
+          {
+            value: JSON.stringify({
+              booking_id: booking.dataValues.id,
+            }),
+          },
+        ],
       });
       return {
         success: true,
@@ -231,6 +273,9 @@ export class BookingsService implements OnModuleInit {
       };
     } catch (error) {
       await this.redis.del(lock_key);
+      if (rawHold) {
+        await this.redis.srem(`${locationId}:${vehicleId}`, rawHold);
+      }
       await transaction.rollback();
       throw error;
     }

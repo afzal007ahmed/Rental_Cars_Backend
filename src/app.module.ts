@@ -13,6 +13,7 @@ import { CheckoutModule } from './checkout/checkout.module';
 import { RedisModule } from './redis/redis.module';
 import { EmailModule } from './email/email.module';
 import { ProcessedEventsModule } from './processed-events/processed-events.module';
+import { KafkaModule } from './kafka/kafka.module';
 
 @Module({
   imports: [
@@ -32,6 +33,7 @@ import { ProcessedEventsModule } from './processed-events/processed-events.modul
     CheckoutModule,
     RedisModule,
     EmailModule,
+    KafkaModule,
     ProcessedEventsModule,
   ],
 })
