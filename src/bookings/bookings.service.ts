@@ -346,86 +346,154 @@ export class BookingsService {
     id: string,
     data: BookingUpdateInterface,
   ) {
-    const isBookingExists = await Bookings.findOne({
-      where: { id: id, user_id: user.id, status: 'inprogress' },
-    });
-    if (!isBookingExists) {
-      throw new NotFoundException(
-        'Booking not found/ Booking is not of this user or not in inprogress.',
+    const transaction = await this.sequelize.transaction();
+    try {
+      const isBookingExists = await Bookings.findOne({
+        where: { id: id, user_id: user.id, status: 'inprogress' },
+        transaction,
+      });
+      if (!isBookingExists) {
+        throw new NotFoundException(
+          'Booking not found/ Booking is not of this user or not in inprogress.',
+        );
+      }
+
+      const booking = isBookingExists.dataValues;
+
+      const effectiveStartDate = data.start_date ?? booking.start_date;
+      const effectiveEndDate = data.end_date ?? booking.to_date;
+      const effectiveStartTime = data.start_time ?? booking.start_time;
+      const effectiveEndTime = data.end_time ?? booking.end_time;
+
+      if (new Date(booking.start_date) <= new Date()) {
+        throw new BadRequestException(
+          'This booking has already started and cannot be modified.',
+        );
+      }
+
+      if (data.start_date && new Date(data.start_date) <= new Date()) {
+        throw new BadRequestException('start_date must be in the future.');
+      }
+
+      if (
+        new Date(`${effectiveStartDate}T${effectiveStartTime}`) >=
+        new Date(`${effectiveEndDate}T${effectiveEndTime}`)
+      ) {
+        throw new BadRequestException('start_date must be before end_date.');
+      }
+
+      const availability = await Availability.findOne({
+        where: {
+          vehicle_id: booking.vehicle_id,
+          location_id: booking.location_id,
+        },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+      if (!availability) {
+        throw new BadRequestException(
+          'Vehicle is not available at this location.',
+        );
+      }
+
+      const overlappingBookings = await Bookings.findAll({
+        where: {
+          id: { [Op.ne]: id },
+          location_id: booking.location_id,
+          vehicle_id: booking.vehicle_id,
+          status: 'inprogress',
+          [Op.and]: [
+            Sequelize.literal(
+              `(start_date::date + start_time::time) <= ('${effectiveEndDate}'::date + '${effectiveEndTime}'::time)`,
+            ),
+            Sequelize.literal(
+              `(to_date::date + end_time::time) >= ('${effectiveStartDate}'::date + '${effectiveStartTime}'::time)`,
+            ),
+          ],
+        },
+        transaction,
+      });
+
+      if (availability.dataValues.units <= overlappingBookings.length) {
+        throw new ConflictException(
+          'No units available for the updated time slot.',
+        );
+      }
+
+      const allVehicles = await RegisteredVehicle.findAll({
+        where: {
+          vehicle_id: booking.vehicle_id,
+          location_id: booking.location_id,
+          status: 'available',
+        },
+        transaction,
+      });
+
+      if (allVehicles.length === 0) {
+        throw new BadRequestException(
+          'No physical vehicles are registered/available at this location.',
+        );
+      }
+
+      const occupiedVehicleNumbers = overlappingBookings
+        .map((b) => b.vehicle_number)
+        .filter((n) => !!n);
+
+      const freeVehicles = allVehicles.filter(
+        (v) => !occupiedVehicleNumbers.includes(v.vehicle_number),
       );
-    }
 
-    const booking = isBookingExists.dataValues;
+      if (freeVehicles.length === 0) {
+        throw new ConflictException(
+          'No physical vehicles of this model are free for the selected time slot.',
+        );
+      }
 
-    const effectiveStartDate = data.start_date ?? booking.start_date;
-    const effectiveEndDate = data.end_date ?? booking.to_date;
-    const effectiveStartTime = data.start_time ?? booking.start_time;
-    const effectiveEndTime = data.end_time ?? booking.end_time;
+      // Check if current vehicle is still free
+      const currentVehicleNumber = booking.vehicle_number;
+      let newVehicleNumber = currentVehicleNumber;
 
-    if (new Date(booking.start_date) <= new Date()) {
-      throw new BadRequestException(
-        'This booking has already started and cannot be modified.',
+      const isCurrentVehicleFree = freeVehicles.some(
+        (v) =>
+          (v.vehicle_number || v.getDataValue('vehicle_number')) ===
+          currentVehicleNumber,
       );
-    }
 
-    if (data.start_date && new Date(data.start_date) <= new Date()) {
-      throw new BadRequestException('start_date must be in the future.');
-    }
+      if (!isCurrentVehicleFree) {
+        // If not free, find a new one
+        const selectedVehicle =
+          freeVehicles[Math.floor(Math.random() * freeVehicles.length)];
+        newVehicleNumber =
+          selectedVehicle.vehicle_number ||
+          selectedVehicle.getDataValue('vehicle_number');
+      }
 
-    if (
-      new Date(`${effectiveStartDate}T${effectiveStartTime}`) >=
-      new Date(`${effectiveEndDate}T${effectiveEndTime}`)
-    ) {
-      throw new BadRequestException('start_date must be before end_date.');
-    }
-
-    const availability = await Availability.findOne({
-      where: {
-        vehicle_id: booking.vehicle_id,
-        location_id: booking.location_id,
-      },
-    });
-    if (!availability) {
-      throw new BadRequestException(
-        'Vehicle is not available at this location.',
+      const days = getBillableRentalDays(
+        effectiveStartDate,
+        effectiveStartTime,
+        effectiveEndDate,
+        effectiveEndTime,
       );
-    }
+      const totalPrice = days * booking.vehicle_price;
 
-    const overlappingBookings = await Bookings.findAll({
-      where: {
-        id: { [Op.ne]: id },
-        location_id: booking.location_id,
-        vehicle_id: booking.vehicle_id,
-        status: 'inprogress',
-        [Op.and]: [
-          Sequelize.literal(
-            `(start_date::date + start_time::time) <= ('${effectiveEndDate}'::date + '${effectiveEndTime}'::time)`,
-          ),
-          Sequelize.literal(
-            `(to_date::date + end_time::time) >= ('${effectiveStartDate}'::date + '${effectiveStartTime}'::time)`,
-          ),
-        ],
-      },
-    });
-
-    if (availability.dataValues.units <= overlappingBookings.length) {
-      throw new ConflictException(
-        'No units available for the updated time slot.',
+      await Bookings.update(
+        {
+          ...data,
+          to_date: data.end_date,
+          total_price: totalPrice,
+          vehicle_number: newVehicleNumber,
+        },
+        {
+          where: { id: id, user_id: user.id },
+          transaction,
+        },
       );
+
+      await transaction.commit();
+      return { success: true };
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
     }
-
-    const days = getBillableRentalDays(
-      effectiveStartDate,
-      effectiveStartTime,
-      effectiveEndDate,
-      effectiveEndTime,
-    );
-    const totalPrice = days * booking.vehicle_price;
-
-    await Bookings.update(
-      { ...data, to_date: data.end_date, total_price: totalPrice },
-      { where: { id: id, user_id: user.id } },
-    );
-    return { success: true };
   }
 }
