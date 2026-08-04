@@ -66,6 +66,24 @@ export class CheckoutService {
 
     const totalUnits = checkoutData.dataValues.units;
 
+    const holderId = user?.guest ? user.sessionId : user?.id;
+    const newKey = `${locationId}:${vehicleId}:${holderId}`;
+    let existingValueForUser = await this.redis.get(newKey);
+    if (existingValueForUser) {
+      const remainingTtl = await this.redis.ttl(newKey);
+      if (remainingTtl > 0) {
+        return {
+          data: {
+            ...checkoutData.dataValues,
+            pickup: isLocationExists.dataValues,
+          },
+          lock_key: newKey,
+          lock_expires_at: new Date(Date.now() + remainingTtl * 1000).toISOString(),
+          total_amount: days * costOfVehicle,
+        };
+      }
+    }
+
     // count overlapping bookings
     const overlappingBookings = await Bookings.findAll({
       where: {
@@ -85,7 +103,6 @@ export class CheckoutService {
 
     const requestedStart = new Date(`${startDateStr}T${startTime}`);
     const requestedEnd = new Date(`${toDateStr}T${endTime}`);
-    const holderId = user?.guest ? user.sessionId : user?.id;
     const groupKey = `${locationId}:${vehicleId}`;
 
     // count overlapping Redis locks
@@ -98,6 +115,7 @@ export class CheckoutService {
         const existingKey = `${locationId}:${vehicleId}:${item.userId}`;
         const existingValue = await this.redis.get(existingKey);
         if (existingValue) {
+          //check the value is valid or not
           if (existingValue !== arr[i]) {
             await this.redis.srem(groupKey, arr[i]);
             continue;
@@ -125,8 +143,7 @@ export class CheckoutService {
     }
 
     //set new lock with 5 min TTL
-    const newKey = `${locationId}:${vehicleId}:${holderId}`;
-    const existingValueForUser = await this.redis.get(newKey);
+    existingValueForUser = await this.redis.get(newKey);
     if (existingValueForUser) {
       await this.redis.srem(groupKey, existingValueForUser);
     }
