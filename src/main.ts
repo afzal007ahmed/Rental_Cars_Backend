@@ -4,9 +4,19 @@ import { config } from './../config/index';
 import { ValidationPipe } from '@nestjs/common';
 import { Consumer } from 'kafkajs';
 import { EmailService } from './email/email.service';
+import Redis from 'ioredis';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  const redisClient = app.get<Redis>('REDIS_CLIENT');
+  try {
+    await redisClient.connect();
+  } catch (error) {
+    console.error('Failed to connect to Redis:', error);
+    await app.close();
+    throw error;
+  }
 
   app.useGlobalPipes(
     new ValidationPipe({

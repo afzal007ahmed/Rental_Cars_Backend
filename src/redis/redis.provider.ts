@@ -7,6 +7,8 @@ export const RedisProvider = {
     if (!config.redis.url) {
       throw new Error('REDIS_URL is not defined');
     }
-    return new Redis(config.redis.url);
+    return new Redis(config.redis.url, {
+      lazyConnect: true,
+    });
   },
 };
