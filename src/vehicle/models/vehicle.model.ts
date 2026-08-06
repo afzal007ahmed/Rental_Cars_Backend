@@ -1,5 +1,4 @@
 import { Column, DataType, HasMany, Model, Table } from 'sequelize-typescript';
-import { Availability } from 'src/availability/models/availability.model';
 import { Bookings } from 'src/bookings/models/bookings.model';
 import { Images } from 'src/images/models/image.model';
 
@@ -13,9 +12,6 @@ export class Vehicle extends Model {
     primaryKey: true,
   })
   declare id: string;
-
-  @HasMany(() => Availability)
-  availability: Availability[];
 
   @HasMany(() => Images)
   images: Images[];

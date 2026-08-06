@@ -11,7 +11,6 @@ import {
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/sequelize';
 import { Op, Sequelize } from 'sequelize';
-import { Availability } from 'src/availability/models/availability.model';
 import { Location } from 'src/location/models/location.model';
 import { Vehicle } from 'src/vehicle/models/vehicle.model';
 import { RegisteredVehicle } from 'src/vehicle/models/registered-vehicle.model';
@@ -112,12 +111,24 @@ export class BookingsService {
         throw new BadRequestException('Vehicle does not exists');
       }
 
-      // lock the row for race conditions
-      const availability = await Availability.findOne({
-        where: { vehicle_id: vehicleId, location_id: locationId },
+      // lock the rows for race conditions
+      const allVehicles = await RegisteredVehicle.findAll({
+        where: {
+          vehicle_id: vehicleId,
+          location_id: locationId,
+          status: 'available',
+        },
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
+
+      const totalUnits = allVehicles.length;
+
+      if (totalUnits === 0) {
+        throw new BadRequestException(
+          'Vehicle is not available at this location.',
+        );
+      }
 
       //all booking which are overlapping
       const allBookings = await Bookings.findAll({
@@ -149,7 +160,15 @@ export class BookingsService {
       if (redisGroupLock) {
         const arr = redisGroupLock;
         for (let i = 0; i < arr.length; i++) {
-          const item = JSON.parse(arr[i]);
+          let item: any;
+          try {
+            item = JSON.parse(arr[i]);
+          } catch (e) {
+            console.warn(`Removing invalid JSON lock from Redis: ${arr[i]}`);
+            await this.redis.srem(groupKey, arr[i]);
+            continue;
+          }
+          
           const existingKey = `${locationId}:${vehicleId}:${item.userId}`;
           const existingValue = await this.redis.get(existingKey);
 
@@ -177,14 +196,8 @@ export class BookingsService {
         }
       }
 
-      if (!availability) {
-        throw new BadRequestException(
-          'Vehicle is not available at this location.',
-        );
-      }
-
       if (
-        availability.dataValues.units <=
+        totalUnits <=
         allBookings.length + redisLockCount
       ) {
         throw new ConflictException(
@@ -195,21 +208,6 @@ export class BookingsService {
       const occupiedVehicleNumbers = allBookings
         .map((b) => b.vehicle_number)
         .filter((n) => !!n);
-
-      const allVehicles = await RegisteredVehicle.findAll({
-        where: {
-          vehicle_id: vehicleId,
-          location_id: locationId,
-          status: 'available',
-        },
-        transaction,
-      });
-
-      if (allVehicles.length === 0) {
-        throw new BadRequestException(
-          'No physical vehicles are registered/available at this location.',
-        );
-      }
 
       const freeVehicles = allVehicles.filter(
         (v) => !occupiedVehicleNumbers.includes(v.vehicle_number),
@@ -253,28 +251,43 @@ export class BookingsService {
         { transaction },
       );
       await transaction.commit();
-      await this.redis.del(lock_key);
-      if (rawHold) {
-        await this.redis.srem(groupKey, rawHold);
+      
+      try {
+        await this.redis.del(lock_key);
+        if (rawHold) {
+          await this.redis.srem(groupKey, rawHold);
+        }
+      } catch (redisError) {
+        console.error('Failed to clean up Redis lock keys after successful booking:', redisError);
       }
-      await this.kafkaProducer.send({
-        topic: 'booking-completed',
-        messages: [
-          {
-            value: JSON.stringify({
-              booking_id: booking.dataValues.id,
-            }),
-          },
-        ],
-      });
+
+      try {
+        await this.kafkaProducer.send({
+          topic: 'booking-completed',
+          messages: [
+            {
+              value: JSON.stringify({
+                booking_id: booking.dataValues.id,
+              }),
+            },
+          ],
+        });
+      } catch (kafkaError) {
+        console.error('Failed to send booking-completed Kafka message:', kafkaError);
+      }
+
       return {
         success: true,
         id: booking.dataValues.id,
       };
     } catch (error) {
-      await this.redis.del(lock_key);
-      if (rawHold) {
-        await this.redis.srem(`${locationId}:${vehicleId}`, rawHold);
+      try {
+        await this.redis.del(lock_key);
+        if (rawHold) {
+          await this.redis.srem(`${locationId}:${vehicleId}`, rawHold);
+        }
+      } catch (redisCleanupError) {
+        console.error('Failed to release Redis locks during rollback cleanup:', redisCleanupError);
       }
       await transaction.rollback();
       throw error;
@@ -382,17 +395,21 @@ export class BookingsService {
         throw new BadRequestException('start_date must be before end_date.');
       }
 
-      const availability = await Availability.findOne({
+      const allVehicles = await RegisteredVehicle.findAll({
         where: {
           vehicle_id: booking.vehicle_id,
           location_id: booking.location_id,
+          status: 'available',
         },
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
-      if (!availability) {
+
+      const totalUnits = allVehicles.length;
+
+      if (totalUnits === 0) {
         throw new BadRequestException(
-          'Vehicle is not available at this location.',
+          'No physical vehicles are registered/available at this location.',
         );
       }
 
@@ -414,26 +431,13 @@ export class BookingsService {
         transaction,
       });
 
-      if (availability.dataValues.units <= overlappingBookings.length) {
+      if (totalUnits <= overlappingBookings.length) {
         throw new ConflictException(
           'No units available for the updated time slot.',
         );
       }
 
-      const allVehicles = await RegisteredVehicle.findAll({
-        where: {
-          vehicle_id: booking.vehicle_id,
-          location_id: booking.location_id,
-          status: 'available',
-        },
-        transaction,
-      });
 
-      if (allVehicles.length === 0) {
-        throw new BadRequestException(
-          'No physical vehicles are registered/available at this location.',
-        );
-      }
 
       const occupiedVehicleNumbers = overlappingBookings
         .map((b) => b.vehicle_number)

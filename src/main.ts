@@ -5,6 +5,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { Consumer } from 'kafkajs';
 import { EmailService } from './email/email.service';
 import Redis from 'ioredis';
+import { startBookingConsumer } from './kafka/booking-consumer';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -34,28 +35,11 @@ async function bootstrap() {
 
   const emailHandlers = app.get(EmailService);
   const consumer = app.get<Consumer>('KAFKA_CONSUMER');
-  await consumer.subscribe({
-    topic: 'booking-completed',
-    fromBeginning: false,
-  });
-  await consumer.run({
-    eachMessage: async ({ topic, partition, message }) => {
-      const meta = {
-        topic,
-        partition,
-        offset: message.offset,
-      };
-
-      switch (topic) {
-        case 'booking-completed': {
-          emailHandlers.sendBookingConfirmation(
-            JSON.parse(message.value!.toString()).booking_id,
-            meta,
-          );
-        }
-      }
-    },
-  });
+  try {
+    await startBookingConsumer(consumer, emailHandlers);
+  } catch (error) {
+    console.error('Failed to start booking consumer:', error);
+  }
 
   await app.listen(config.server.port ?? 3000);
 }
