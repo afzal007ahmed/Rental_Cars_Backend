@@ -1,5 +1,4 @@
 import { Column, DataType, HasMany, Model, Table } from 'sequelize-typescript';
-import { Availability } from 'src/availability/models/availability.model';
 import { Bookings } from 'src/bookings/models/bookings.model';
 
 @Table({
@@ -15,9 +14,6 @@ export class Location extends Model {
 
   @HasMany(() => Bookings)
   bookings: Bookings[];
-
-  @HasMany(() => Availability)
-  available: Availability[];
 
   @Column({
     type: DataType.STRING,

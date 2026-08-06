@@ -1,7 +1,7 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Location } from './models/location.model';
 import { literal, Op } from 'sequelize';
-import { Availability } from 'src/availability/models/availability.model';
+import { RegisteredVehicle } from 'src/vehicle/models/registered-vehicle.model';
 import { Vehicle } from 'src/vehicle/models/vehicle.model';
 import { Bookings } from 'src/bookings/models/bookings.model';
 import { Images } from 'src/images/models/image.model';
@@ -78,21 +78,29 @@ export class LocationService {
       throw new NotFoundException('Location not found');
     }
 
-    const vehiclesData = await Availability.findAll({
-      where: { location_id: locationId },
+    const registeredVehicles = await RegisteredVehicle.findAll({
+      where: { location_id: locationId, status: 'available' },
       include: [{ model: Vehicle }],
     });
 
-    const allVehicleIds = vehiclesData.reduce(
-      (first: string[], second: Availability) => {
-        second = second.dataValues;
-        if (!first.includes(second.vehicle_id)) {
-          first.push(second.vehicle_id);
-        }
-        return first;
-      },
-      [],
-    );
+    const vehiclesGrouped: Record<string, { vehicle_id: string, location_id: string, units: number, vehicle: any }> = {};
+
+    for (const rv of registeredVehicles) {
+      const val = rv.dataValues;
+      if (!vehiclesGrouped[val.vehicle_id]) {
+        vehiclesGrouped[val.vehicle_id] = {
+          location_id: locationId,
+          vehicle_id: val.vehicle_id,
+          units: 0,
+          vehicle: val.vehicle,
+        };
+      }
+      vehiclesGrouped[val.vehicle_id].units++;
+    }
+
+    const vehiclesData = Object.values(vehiclesGrouped);
+
+    const allVehicleIds = Object.keys(vehiclesGrouped);
     const bookings = await Bookings.findAll({
       where: {
         location_id: locationId,
@@ -170,11 +178,10 @@ export class LocationService {
       return first;
     }, {});
     const finalData = vehiclesData.map((vehicle) => {
-      vehicle = vehicle.dataValues;
       const data: any = { ...vehicle };
       const available_units =
         vehicle.units - (unitsBookedPerVehicle[vehicle.vehicle_id] || 0);
-      data.status = available_units ? 'available' : 'sold_out';
+      data.status = available_units > 0 ? 'available' : 'sold_out';
       data.available_units = available_units;
       return data;
     });

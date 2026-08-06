@@ -5,7 +5,6 @@ import { AuthModule } from './auth/auth.module';
 import { UserModule } from './user/user.module';
 import { AuthMiddleware } from './middleware/auth.middleware';
 import { LocationModule } from './location/location.module';
-import { AvailabilityModule } from './availability/availability.module';
 import { VehicleModule } from './vehicle/vehicle.module';
 import { ImagesModule } from './images/images.module';
 import { BookingsModule } from './bookings/bookings.module';
@@ -26,7 +25,6 @@ import { KafkaModule } from './kafka/kafka.module';
     AuthModule,
     UserModule,
     LocationModule,
-    AvailabilityModule,
     VehicleModule,
     ImagesModule,
     BookingsModule,

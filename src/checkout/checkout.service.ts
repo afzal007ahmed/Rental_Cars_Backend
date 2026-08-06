@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import Redis from 'ioredis';
 import { Op, Sequelize } from 'sequelize';
-import { Availability } from 'src/availability/models/availability.model';
+import { RegisteredVehicle } from 'src/vehicle/models/registered-vehicle.model';
 import { Bookings } from 'src/bookings/models/bookings.model';
 import { Images } from 'src/images/models/image.model';
 import { Location } from 'src/location/models/location.model';
@@ -33,17 +33,36 @@ export class CheckoutService {
     endTime: string,
     user?: UserDataInterface,
   ) {
-    const isVehicleExists = await Vehicle.findOne({ where: { id: vehicleId } });
-    if (!isVehicleExists) {
-      throw new BadRequestException('Vehicle not found');
-    }
-
     const isLocationExists = await Location.findOne({
       where: { id: locationId },
     });
     if (!isLocationExists) {
       throw new BadRequestException('Location not found');
     }
+
+    const vehicle = await Vehicle.findOne({
+      where: { id: vehicleId },
+      include: [Images],
+    });
+    if (!vehicle) {
+      throw new BadRequestException('Vehicle not found');
+    }
+
+    const totalUnits = await RegisteredVehicle.count({
+      where: {
+        vehicle_id: vehicleId,
+        location_id: locationId,
+        status: 'available',
+      },
+    });
+
+    if (totalUnits === 0) {
+      throw new BadRequestException(
+        'Vehicle is not available at this location.',
+      );
+    }
+
+    const costOfVehicle = vehicle.dataValues.price;
 
     const days = getBillableRentalDays(
       startDateStr,
@@ -52,19 +71,12 @@ export class CheckoutService {
       endTime,
     );
 
-    const checkoutData = await Availability.findOne({
-      where: { vehicle_id: vehicleId, location_id: locationId },
-      include: [{ model: Vehicle, include: [Images] }],
-    });
-    if (!checkoutData) {
-      throw new BadRequestException(
-        'Vehicle is not available at this location.',
-      );
-    }
-
-    const costOfVehicle = checkoutData.dataValues.vehicle.dataValues.price;
-
-    const totalUnits = checkoutData.dataValues.units;
+    const checkoutResponseData = {
+      location_id: locationId,
+      vehicle_id: vehicleId,
+      units: totalUnits,
+      vehicle: vehicle.dataValues,
+    };
 
     const holderId = user?.guest ? user.sessionId : user?.id;
     const newKey = `${locationId}:${vehicleId}:${holderId}`;
@@ -74,7 +86,7 @@ export class CheckoutService {
       if (remainingTtl > 0) {
         return {
           data: {
-            ...checkoutData.dataValues,
+            ...checkoutResponseData,
             pickup: isLocationExists.dataValues,
           },
           lock_key: newKey,
@@ -111,7 +123,15 @@ export class CheckoutService {
     if (redisGroupLock) {
       const arr = redisGroupLock;
       for (let i = 0; i < arr.length; i++) {
-        const item = JSON.parse(arr[i]);
+        let item: any;
+        try {
+          item = JSON.parse(arr[i]);
+        } catch (e) {
+          console.warn(`Removing invalid JSON lock from Redis: ${arr[i]}`);
+          await this.redis.srem(groupKey, arr[i]);
+          continue;
+        }
+
         const existingKey = `${locationId}:${vehicleId}:${item.userId}`;
         const existingValue = await this.redis.get(existingKey);
         if (existingValue) {
@@ -164,7 +184,7 @@ export class CheckoutService {
 
     return {
       data: {
-        ...checkoutData.dataValues,
+        ...checkoutResponseData,
         pickup: isLocationExists.dataValues,
       },
       lock_key: newKey,
