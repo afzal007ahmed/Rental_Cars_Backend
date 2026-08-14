@@ -28,13 +28,7 @@ export const config = {
 
   kafka: {
     clientOptions: {
-      brokers: [process.env.KAFKA_BROKER!],
-      ssl: { ca: [require('fs').readFileSync('./certificates/ca.pem')] },
-      sasl: {
-        mechanism: 'plain' as const,
-        username: process.env.KAFKA_USERNAME!,
-        password: process.env.KAFKA_PASSWORD!,
-      },
+      brokers: [process.env.KAFKA_BROKER || 'localhost:9092'],
       connectionTimeout: 10000,
       requestTimeout: 30000,
       retry: {

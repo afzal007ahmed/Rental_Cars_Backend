@@ -1,6 +1,12 @@
 import { Consumer } from 'kafkajs';
 import { EmailService } from '../email/email.service';
 
+interface KafkaMeta {
+  topic: string;
+  partition: number;
+  offset: string;
+}
+
 export async function startBookingConsumer(
   consumer: Consumer,
   emailService: EmailService,
@@ -13,7 +19,7 @@ export async function startBookingConsumer(
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
       try {
-        const meta = {
+        const meta: KafkaMeta = {
           topic,
           partition,
           offset: message.offset,
